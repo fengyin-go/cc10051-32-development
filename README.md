@@ -79,5 +79,30 @@ npm run dev
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
 
+## 同步游标停滞治理与补数链路
+
+同步游标页支持按停滞时长筛选停滞任务并领取补数，记录抽取页从领取记录接续补采：
+
+- 候补资格由服务端按真实确认时间（最后一次推进时间）判定：没有推进记录为「从未推进」，
+  停滞时长达到阈值为「停滞达阈值」，筛选按来源（源系统）和实体（实体编码）区分。
+- 首次查询固化为快照（条件 + 排序 + 成员），同一次分页核对带同一 `snapshot_id` 翻页，
+  下一页不遗漏、不重复上页已选项；清单每项带 `confirmed_cursor` 当前确认进度，可交给抽取侧。
+- 领取时以服务端最新确认进度为起点，并记录查询时游标、领用起点与「游标是否已前移」；
+  迟到回执导致游标前移时，已完成区间不会按旧停滞结果重写，只领尚未完成的一段。
+
+| 接口 | 说明 |
+| --- | --- |
+| `POST /api/sync_cursor/stagnant-tasks/query` | 按时长/来源/实体查询停滞任务，分页定位，返回快照号 |
+| `GET /api/sync_cursor/stagnant-tasks/snapshots/{id}` | 核对某次分页的查询条件、排序与快照成员 |
+| `POST /api/sync_cursor/{id}/stagnant-claims` | 领取补采范围（可选 `snapshot_id`），记录前移标记与起点 |
+| `GET /api/sync_cursor/stagnant-claims` | 补数领取记录，可按源系统、实体编码核对 |
+| `POST /api/sync_cursor/{id}/advance?increment=n` | 原作业回执到达，推进游标并刷新真实确认时间 |
+| `POST /api/record_extract/backfill-claims/{id}/start` | 从领取单启动补采，只领用尚未完成区间 |
+| `POST /api/record_extract/{job_id}/backfill-confirm?confirmed_to=n` | 确认实际补采进度，只前移不倒退 |
+
+端到端场景（200 游标停滞 → 迟到确认到 220 → 领取补采到 250 → 实际只抽 220-250）
+的验证脚本为 `backend/tests/e2e_scenario.py`，边界场景为 `backend/tests/e2e_edge.py`。
+二者通过本地 uvicorn（8021）以纯 HTTP 调用跑通，且因会改动内存数据，需分别在干净服务上运行。
+
 领域：数据工程
 子方向：数仓与数据湖
